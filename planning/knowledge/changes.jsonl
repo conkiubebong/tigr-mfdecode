@@ -1,2 +1,0 @@
-{"ticket":"module-release","summary":"Copy native decoded bytes into an owned bytearray without assuming packed list storage; public contract unchanged."}
-{"ticket":"module-layout","summary":"Group sources by responsibility and preserve existing public imports through compatibility exports."}
