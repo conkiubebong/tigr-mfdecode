@@ -2,6 +2,18 @@
 
 Windows Media Foundation H.264 decoder bindings and NV12 frame conversion for native Windows x64 programs.
 
+## Capabilities
+
+Install with `daomai install tigr-mfdecode`. Imports: `mfdecode`, `mf_com`, `mf_h264`, `mf_nv12`. No external Tigr packages. Uses the Windows Media Foundation H.264 transform, COM, `mem` and `fs`. See the [consumer example](#install-and-import).
+
+| Task | Public API | Source owner |
+| --- | --- | --- |
+| Initialize COM and Media Foundation and work with HRESULTs and GUIDs | `com_init`, `mf_startup`, `hr_name`, `guid_pack` | `mfdecode/interop/mf_com.tg` |
+| Open the Media Foundation decoder and push, pull, drain or flush frames | `mf_h264_open`, `MfDecoder`, `MfFrame` | `mfdecode/decode/mf_h264.tg` |
+| Convert cropped NV12 frames to I420 or ARGB | `mf_nv12_append_i420`, `mf_nv12_to_argb` | `mfdecode/pixels/mf_nv12.tg` |
+
+The native consumer target is Windows x64. Feed complete H.264 access units and pull NV12 frames. Keep COM startup and cleanup on the same thread.
+
 ## Install and import
 
 Run `daomai install tigr-mfdecode` in your project. The package exposes `mf_com`, `mf_h264` and `mf_nv12`. It uses built-in `mem` and `fs` modules and Windows system libraries. The decoder requires the H.264 Media Foundation transform on the host.

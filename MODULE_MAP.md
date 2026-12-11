@@ -4,6 +4,18 @@ Generated from the current .tg source tree for **tigr-mfdecode**.
 
 - Distribution/import identifiers: `mf_com, mf_h264, mf_nv12`
 
+## Capabilities
+
+Install with `daomai install tigr-mfdecode`. Imports: `mfdecode`, `mf_com`, `mf_h264`, `mf_nv12`. No external Tigr packages. Uses the Windows Media Foundation H.264 transform, COM, `mem` and `fs`. See the [consumer example](README.md#install-and-import).
+
+| Task | Public API | Source owner |
+| --- | --- | --- |
+| Initialize COM and Media Foundation and work with HRESULTs and GUIDs | `com_init`, `mf_startup`, `hr_name`, `guid_pack` | `mfdecode/interop/mf_com.tg` |
+| Open the Media Foundation decoder and push, pull, drain or flush frames | `mf_h264_open`, `MfDecoder`, `MfFrame` | `mfdecode/decode/mf_h264.tg` |
+| Convert cropped NV12 frames to I420 or ARGB | `mf_nv12_append_i420`, `mf_nv12_to_argb` | `mfdecode/pixels/mf_nv12.tg` |
+
+The native consumer target is Windows x64. Feed complete H.264 access units and pull NV12 frames. Keep COM startup and cleanup on the same thread.
+
 ## Source ownership
 
 - `mfdecode/interop/mf_com.tg`
