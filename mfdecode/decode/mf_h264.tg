@@ -197,7 +197,7 @@ class MfFrame:
     pts: int
     matrix: int
     nominal_range: int
-    data: bytearray
+    data: list[int]  # packed bytes: 8 bytes per word, little-endian; use mf_byte_at() to read
 
     def __init__(self) -> None:
         self.width = 0
@@ -213,10 +213,11 @@ class MfFrame:
         self.data = []
 
     def store(self, ptr: int, n: int) -> None:
-        """Copy `n` bytes from a readable native range into an owned frame."""
-        buf = bytearray(n)
-        for i in range(n):
-            buf[i] = u8(mem.read_u8(ptr + i))
+        """Copy `n` bytes from ptr into the frame's packed-word buffer.
+        mem.address_of requires list[int] (8-byte elements, ONO-0491)."""
+        words = (n + 7) // 8
+        buf: list[int] = [0] * words
+        mem.copy(mem.address_of(buf), ptr, n)
         self.data = buf
 
 def mf_frame_store(f: MfFrame, ptr: int, n: int) -> None:

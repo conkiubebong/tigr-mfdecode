@@ -72,6 +72,10 @@ def mf_clamp255(v: int) -> int:
         return 255
     return v
 
+def mf_byte_at(data: list[int], i: int) -> int:
+    """Extract byte i from a packed list[int] buffer (8 bytes per word, little-endian)."""
+    return (data[i >> 3] >> ((i & 7) << 3)) & 0xff
+
 def mf_nv12_planes(f: MfFrame, y: list[int], u: list[int], v: list[int]) -> None:
     """Append the visible picture's planes: `y` gets width*height bytes,
     `u` and `v` each ((width+1)/2)*((height+1)/2), row by row."""
@@ -82,7 +86,7 @@ def mf_nv12_planes(f: MfFrame, y: list[int], u: list[int], v: list[int]) -> None
         row = (f.crop_y + r) * st + f.crop_x
         x = 0
         while x < f.width:
-            y.append(int(f.data[row + x]))
+            y.append(mf_byte_at(f.data, row + x))
             x = x + 1
         r = r + 1
     cw = (f.width + 1) // 2
@@ -92,8 +96,8 @@ def mf_nv12_planes(f: MfFrame, y: list[int], u: list[int], v: list[int]) -> None
         crow = cbase + (f.crop_y // 2 + r) * st + (f.crop_x // 2) * 2
         x = 0
         while x < cw:
-            u.append(int(f.data[crow + 2 * x]))
-            v.append(int(f.data[crow + 2 * x + 1]))
+            u.append(mf_byte_at(f.data, crow + 2 * x))
+            v.append(mf_byte_at(f.data, crow + 2 * x + 1))
             x = x + 1
         r = r + 1
 
@@ -119,10 +123,10 @@ def mf_nv12_to_argb(f: MfFrame, c: MfYuvCoef, out: list[int]) -> None:
         x = 0
         while x < f.width:
             xx = f.crop_x + x
-            yv = (int(f.data[row + x]) - c.y_off) * c.y_mul
+            yv = (mf_byte_at(f.data, row + x) - c.y_off) * c.y_mul
             ci = crow + (xx >> 1) * 2
-            cb = int(f.data[ci]) - 128
-            cr = int(f.data[ci + 1]) - 128
+            cb = mf_byte_at(f.data, ci) - 128
+            cr = mf_byte_at(f.data, ci + 1) - 128
             rr = mf_clamp255((yv + c.cr_r * cr + 32768) >> 16)
             gg = mf_clamp255((yv - c.cb_g * cb - c.cr_g * cr + 32768) >> 16)
             bb = mf_clamp255((yv + c.cb_b * cb + 32768) >> 16)
