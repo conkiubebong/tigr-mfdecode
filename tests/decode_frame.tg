@@ -1,0 +1,39 @@
+from mf_h264 import MfDecoder, MfFrame, MF_PULL_FRAME, MF_PULL_NEED_INPUT, MF_PUSH_OK, mf_h264_open
+from mf_nv12 import mf_nv12_append_i420
+
+
+def check_frame(decoder: MfDecoder, access_unit: list[int]) -> None:
+    assert decoder.ok
+    assert decoder.push(access_unit, 1234567) == MF_PUSH_OK
+    frame = MfFrame()
+    status = decoder.pull(frame)
+    if status == MF_PULL_NEED_INPUT:
+        assert decoder.drain() == 0
+        status = decoder.pull(frame)
+    assert status == MF_PULL_FRAME
+    assert frame.width == 64 and frame.height == 64
+    assert frame.pts == 1234567
+
+    i420: list[int] = []
+    mf_nv12_append_i420(frame, i420)
+    assert len(i420) == 64 * 64 * 3 // 2
+    for sample in i420:
+        assert sample == 128
+
+
+# Annex B SPS, PPS and one IDR picture with sixteen Intra16x16 blocks.
+# Generated with tigr-h264's h264_testenc, using only DC prediction and
+# zero residuals, so every luma and chroma sample is 128.
+access_unit: list[int] = [
+    0, 0, 0, 1, 103, 66, 192, 30, 218, 16, 153,
+    0, 0, 0, 1, 104, 206, 60, 128,
+    0, 0, 0, 1, 101, 184, 74,
+    39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 128,
+]
+decoder = mf_h264_open(64, 64, True)
+try:
+    check_frame(decoder, access_unit)
+finally:
+    decoder.close()
+
+print("Media Foundation decoded a 64x64 frame with the expected timestamp and 6144 I420 samples")

@@ -151,6 +151,12 @@ Use `from mf_com import <name>`, `from mf_h264 import <name>` or `from mf_nv12 i
 - `mf_ppm_write(path: str, w: int, h: int, px: list[int]) -> None` — Write a P6 PPM file from packed pixels.
 
 
+## Verification
+
+In a Windows x64 consumer project with the module installed, copy `tests/probe.tg` and `tests/decode_frame.tg` into the project. Build each with `daomai build TEST.tg --release -o test.exe` and run the executable before building the next one. The first fixture checks decoder startup, cleanup and buffer copies. The second decodes a synthetic 64×64 H.264 picture and checks the timestamp and all 6,144 I420 samples.
+
+The same host accepted a synthetic 64×64 I_PCM picture. A 32×32 I_PCM access unit returned need-input even after drain. The fixture does not establish support for every H.264 picture size or coding mode.
+
 ## Module map
 
 See [MODULE_MAP.md](MODULE_MAP.md) for source ownership, public API signatures and import/dependency edges.
