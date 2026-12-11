@@ -1,0 +1,315 @@
+# tigr-mfdecode / mf_com.tg
+#
+# Small COM layer over Tigr's FFI (repos/tigr/docs/ffi.md, "COM objects"):
+# GUIDs packed into raw memory, IUnknown by slot, HRESULT helpers that return
+# a value instead of trapping, CoInitializeEx / CoCreateInstance and
+# MFStartup / MFShutdown.
+#
+# A COM interface pointer is an `int`. Method `slot` of object `obj` is the
+# code address mem.read_u64(mem.read_u64(obj) + 8 * slot); it is called with
+# `obj` as the first C argument. Indirect externs are declared once per C
+# signature *shape* (the names below say the shape), and the `com_*` wrapper
+# functions do the vtable lookup.
+#
+# IUnknown (unknwn.h)
+#   0 QueryInterface(REFIID riid, void** out) -> HRESULT
+#   1 AddRef() -> ULONG
+#   2 Release() -> ULONG
+#
+# HRESULT is a 32-bit signed value: negative = failure.
+
+import mem
+
+# --- HRESULT values used by this package -------------------------------------------
+
+S_OK: int = 0
+S_FALSE: int = 1
+E_NOINTERFACE: int = -2147467262          # 0x80004002
+E_POINTER: int = -2147467261              # 0x80004003
+E_FAIL: int = -2147467259                 # 0x80004005
+REGDB_E_CLASSNOTREG: int = -2147221164    # 0x80040154
+RPC_E_CHANGED_MODE: int = -2147417850     # 0x80010106
+MF_E_TRANSFORM_NEED_MORE_INPUT: int = -1072861838   # 0xC00D6D72
+MF_E_TRANSFORM_STREAM_CHANGE: int = -1072861855     # 0xC00D6D61
+MF_E_TRANSFORM_TYPE_NOT_SET: int = -1072861856      # 0xC00D6D60
+MF_E_NOTACCEPTING: int = -1072875851                # 0xC00D36B5
+MF_E_NO_MORE_TYPES: int = -1072875847               # 0xC00D36B9
+MF_E_ATTRIBUTENOTFOUND: int = -1072875802           # 0xC00D36E6
+MF_E_INVALIDMEDIATYPE: int = -1072875852            # 0xC00D36B4
+
+# --- flat exports ---------------------------------------------------------------------
+
+@extern("C", dll="ole32.dll")
+def CoInitializeEx(reserved: int, flags: u32) -> i32:
+    pass
+
+@extern("C", dll="ole32.dll")
+def CoUninitialize() -> None:
+    pass
+
+# HRESULT CoCreateInstance(REFCLSID, LPUNKNOWN outer, DWORD clsctx, REFIID, LPVOID* out)
+@extern("C", dll="ole32.dll")
+def CoCreateInstance(clsid: int, outer: int, clsctx: u32, iid: int, out: int) -> i32:
+    pass
+
+# HRESULT MFStartup(ULONG Version, DWORD dwFlags)
+@extern("C", dll="mfplat.dll")
+def MFStartup(version: u32, flags: u32) -> i32:
+    pass
+
+@extern("C", dll="mfplat.dll")
+def MFShutdown() -> i32:
+    pass
+
+# --- indirect call shapes (one per C signature) ----------------------------------------
+# Names: com_<arguments after `this`>_<result>. p = pointer/int (64 bit),
+# u = u32, q = 64-bit integer by value.
+
+@extern("C", indirect=True)
+def com_x_ul(code: int, this: int) -> u32:
+    pass
+
+@extern("C", indirect=True)
+def com_x_hr(code: int, this: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_p_hr(code: int, this: int, a: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_pp_hr(code: int, this: int, a: int, b: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_ppp_hr(code: int, this: int, a: int, b: int, c: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_u_hr(code: int, this: int, a: u32) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_up_hr(code: int, this: int, a: u32, b: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_uup_hr(code: int, this: int, a: u32, b: u32, c: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_upu_hr(code: int, this: int, a: u32, b: int, c: u32) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_pu_hr(code: int, this: int, a: int, b: u32) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_pq_hr(code: int, this: int, a: int, b: i64) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_q_hr(code: int, this: int, a: i64) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_uupp_hr(code: int, this: int, a: u32, b: u32, c: int, d: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def com_ppup_hr(code: int, this: int, a: int, b: int, c: u32, d: int) -> i32:
+    pass
+
+# --- vtable access ---------------------------------------------------------------------
+
+def com_method(obj: int, slot: int) -> int:
+    """Code address of method `slot` of the COM object `obj`."""
+    return mem.read_u64(mem.read_u64(obj) + slot * 8)
+
+def com_addref(obj: int) -> int:
+    """IUnknown::AddRef (slot 1); returns the new count."""
+    return int(com_x_ul(com_method(obj, 1), obj))
+
+def com_release(obj: int) -> int:
+    """IUnknown::Release (slot 2); returns the count left. 0 does nothing
+    and returns -1."""
+    if obj == 0:
+        return -1
+    return int(com_x_ul(com_method(obj, 2), obj))
+
+def com_qi(obj: int, iid: int, out: int) -> int:
+    """IUnknown::QueryInterface (slot 0): `iid` is the address of a 16-byte
+    GUID, `out` the address of an 8-byte slot that receives the pointer."""
+    return int(com_pp_hr(com_method(obj, 0), obj, iid, out))
+
+# Calls by shape. Each returns the HRESULT as an int.
+def com_call_x(obj: int, slot: int) -> int:
+    return int(com_x_hr(com_method(obj, slot), obj))
+
+def com_call_p(obj: int, slot: int, a: int) -> int:
+    return int(com_p_hr(com_method(obj, slot), obj, a))
+
+def com_call_pp(obj: int, slot: int, a: int, b: int) -> int:
+    return int(com_pp_hr(com_method(obj, slot), obj, a, b))
+
+def com_call_ppp(obj: int, slot: int, a: int, b: int, c: int) -> int:
+    return int(com_ppp_hr(com_method(obj, slot), obj, a, b, c))
+
+def com_call_u(obj: int, slot: int, a: int) -> int:
+    return int(com_u_hr(com_method(obj, slot), obj, u32(a)))
+
+def com_call_up(obj: int, slot: int, a: int, b: int) -> int:
+    return int(com_up_hr(com_method(obj, slot), obj, u32(a), b))
+
+def com_call_uup(obj: int, slot: int, a: int, b: int, c: int) -> int:
+    return int(com_uup_hr(com_method(obj, slot), obj, u32(a), u32(b), c))
+
+def com_call_upu(obj: int, slot: int, a: int, b: int, c: int) -> int:
+    return int(com_upu_hr(com_method(obj, slot), obj, u32(a), b, u32(c)))
+
+def com_call_pu(obj: int, slot: int, a: int, b: int) -> int:
+    return int(com_pu_hr(com_method(obj, slot), obj, a, u32(b)))
+
+def com_call_pq(obj: int, slot: int, a: int, b: int) -> int:
+    return int(com_pq_hr(com_method(obj, slot), obj, a, i64(b)))
+
+def com_call_q(obj: int, slot: int, a: int) -> int:
+    return int(com_q_hr(com_method(obj, slot), obj, i64(a)))
+
+def com_call_uupp(obj: int, slot: int, a: int, b: int, c: int, d: int) -> int:
+    return int(com_uupp_hr(com_method(obj, slot), obj, u32(a), u32(b), c, d))
+
+def com_call_ppup(obj: int, slot: int, a: int, b: int, c: int, d: int) -> int:
+    return int(com_ppup_hr(com_method(obj, slot), obj, a, b, u32(c), d))
+
+# --- HRESULT helpers -----------------------------------------------------------------
+
+def hr_failed(hr: int) -> bool:
+    return hr < 0
+
+def hr_hex(hr: int) -> str:
+    """HRESULT as 0xXXXXXXXX (its 32-bit pattern)."""
+    v = hr & 0xFFFFFFFF
+    digits = "0123456789ABCDEF"
+    out = ""
+    i = 7
+    while i >= 0:
+        out = out + digits[(v >> (i * 4)) & 15]
+        i = i - 1
+    return "0x" + out
+
+def hr_name(hr: int) -> str:
+    """Readable name of the HRESULTs this package meets, else the hex form."""
+    if hr == S_OK:
+        return "S_OK"
+    if hr == S_FALSE:
+        return "S_FALSE"
+    if hr == REGDB_E_CLASSNOTREG:
+        return "REGDB_E_CLASSNOTREG (0x80040154: class not registered)"
+    if hr == E_NOINTERFACE:
+        return "E_NOINTERFACE (0x80004002)"
+    if hr == E_FAIL:
+        return "E_FAIL (0x80004005)"
+    if hr == RPC_E_CHANGED_MODE:
+        return "RPC_E_CHANGED_MODE (0x80010106)"
+    if hr == MF_E_TRANSFORM_NEED_MORE_INPUT:
+        return "MF_E_TRANSFORM_NEED_MORE_INPUT (0xC00D6D72)"
+    if hr == MF_E_TRANSFORM_STREAM_CHANGE:
+        return "MF_E_TRANSFORM_STREAM_CHANGE (0xC00D6D61)"
+    if hr == MF_E_TRANSFORM_TYPE_NOT_SET:
+        return "MF_E_TRANSFORM_TYPE_NOT_SET (0xC00D6D60)"
+    if hr == MF_E_NOTACCEPTING:
+        return "MF_E_NOTACCEPTING (0xC00D36B5)"
+    if hr == MF_E_NO_MORE_TYPES:
+        return "MF_E_NO_MORE_TYPES (0xC00D36B9)"
+    if hr == MF_E_ATTRIBUTENOTFOUND:
+        return "MF_E_ATTRIBUTENOTFOUND (0xC00D36E6)"
+    if hr == MF_E_INVALIDMEDIATYPE:
+        return "MF_E_INVALIDMEDIATYPE (0xC00D36B4)"
+    return hr_hex(hr)
+
+class ComResult:
+    """An HRESULT plus what was being done, for error reporting without a
+    trap. `ok` is hr >= 0."""
+    hr: int
+    what: str
+
+    def __init__(self, hr: int, what: str) -> None:
+        self.hr = hr
+        self.what = what
+
+    def ok(self) -> bool:
+        return self.hr >= 0
+
+    def message(self) -> str:
+        return self.what + " failed: " + hr_name(self.hr)
+
+# --- GUIDs ---------------------------------------------------------------------------
+# A GUID {d1-d2-d3-d4[0..1]-d4[2..7]} is 16 bytes: d1 u32 LE, d2 u16 LE,
+# d3 u16 LE, then the eight d4 bytes in order. Here d4 is given as two
+# 32-bit halves, `d4a` = bytes 0..3 and `d4b` = bytes 4..7, written big-endian
+# so that the hex reads as in the textual form.
+
+def guid_write(addr: int, d1: int, d2: int, d3: int, d4a: int, d4b: int) -> None:
+    mem.write_u32(addr, d1)
+    mem.write_u16(addr + 4, d2)
+    mem.write_u16(addr + 6, d3)
+    i = 0
+    while i < 4:
+        mem.write_u8(addr + 8 + i, (d4a >> (24 - 8 * i)) & 255)
+        mem.write_u8(addr + 12 + i, (d4b >> (24 - 8 * i)) & 255)
+        i = i + 1
+
+def guid_pack(buf: bytearray, offset: int, d1: int, d2: int, d3: int, d4a: int, d4b: int) -> None:
+    """The same layout into a bytearray at `offset`."""
+    buf.write_u32_le(offset, d1)
+    buf.write_u16_le(offset + 4, d2)
+    buf.write_u16_le(offset + 6, d3)
+    buf.write_u32_be(offset + 8, d4a)
+    buf.write_u32_be(offset + 12, d4b)
+
+def guid_equal(a: int, b: int) -> bool:
+    """Compare the 16-byte GUIDs at addresses `a` and `b`."""
+    return mem.read_u64(a) == mem.read_u64(b) and mem.read_u64(a + 8) == mem.read_u64(b + 8)
+
+def guid_text(addr: int) -> str:
+    """{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX} of the GUID at `addr`."""
+    d1 = hr_hex(mem.read_u32(addr))
+    s = "{" + d1[2:10] + "-"
+    s = s + hr_hex(mem.read_u16(addr + 4))[6:10] + "-" + hr_hex(mem.read_u16(addr + 6))[6:10] + "-"
+    i = 0
+    while i < 8:
+        if i == 2:
+            s = s + "-"
+        s = s + hr_hex(mem.read_u8(addr + 8 + i))[8:10]
+        i = i + 1
+    return s + "}"
+
+# --- COM / Media Foundation runtime ------------------------------------------------------
+
+COINIT_MULTITHREADED: int = 0
+CLSCTX_INPROC_SERVER: int = 1
+MF_VERSION: int = 0x00020070      # MF_SDK_VERSION 2 << 16 | MF_API_VERSION 0x70
+MFSTARTUP_FULL: int = 0
+MFSTARTUP_LITE: int = 1           # no sockets; enough for a transform
+
+def com_init() -> int:
+    """CoInitializeEx(NULL, COINIT_MULTITHREADED). S_OK or S_FALSE (already
+    initialised) both need one com_uninit; a failure does not."""
+    return int(CoInitializeEx(0, u32(COINIT_MULTITHREADED)))
+
+def com_uninit() -> None:
+    CoUninitialize()
+
+def com_create(clsid: int, iid: int, out: int) -> int:
+    """CoCreateInstance(clsid, NULL, CLSCTX_INPROC_SERVER, iid, out)."""
+    return int(CoCreateInstance(clsid, 0, u32(CLSCTX_INPROC_SERVER), iid, out))
+
+def mf_startup() -> int:
+    """MFStartup(MF_VERSION, MFSTARTUP_LITE). Reference counted by the OS:
+    pair every success with mf_shutdown."""
+    return int(MFStartup(u32(MF_VERSION), u32(MFSTARTUP_LITE)))
+
+def mf_shutdown() -> int:
+    return int(MFShutdown())

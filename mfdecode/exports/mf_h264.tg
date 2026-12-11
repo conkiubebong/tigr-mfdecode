@@ -1,0 +1,11 @@
+# Compatibility entry for mf_h264.
+from mf_com import com_method, com_release, com_qi, com_call_x, com_call_p, com_call_pp, com_call_ppp, com_call_u, com_call_up, com_call_uup, com_call_upu, com_call_pu, com_call_pq, com_call_q, com_call_uupp, com_call_ppup, com_init, com_uninit, com_create, mf_startup, mf_shutdown, guid_write, guid_equal, hr_name, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_E_NOTACCEPTING, MF_E_NO_MORE_TYPES, MF_E_ATTRIBUTENOTFOUND, REGDB_E_CLASSNOTREG
+from mfdecode.decode.mf_h264 import MFCreateMediaType, MFCreateSample, MFCreateMemoryBuffer, T_GET_OUTPUT_STREAM_INFO, T_GET_ATTRIBUTES, T_GET_OUTPUT_AVAILABLE_TYPE, T_SET_INPUT_TYPE, T_SET_OUTPUT_TYPE
+from mfdecode.decode.mf_h264 import T_GET_OUTPUT_CURRENT_TYPE, T_PROCESS_MESSAGE, T_PROCESS_INPUT, T_PROCESS_OUTPUT, A_GET_UINT32, A_GET_UINT64, A_GET_GUID, A_GET_BLOB
+from mfdecode.decode.mf_h264 import A_SET_UINT32, A_SET_UINT64, A_SET_GUID, S_GET_SAMPLE_TIME, S_SET_SAMPLE_TIME, S_SET_SAMPLE_DURATION, S_CONVERT_TO_CONTIGUOUS, S_ADD_BUFFER
+from mfdecode.decode.mf_h264 import B_LOCK, B_UNLOCK, B_SET_CURRENT_LENGTH, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM
+from mfdecode.decode.mf_h264 import MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, G_CLSID_H264_DECODER, G_IID_IMFTRANSFORM, G_MT_MAJOR_TYPE, G_MT_SUBTYPE, G_MEDIATYPE_VIDEO
+from mfdecode.decode.mf_h264 import G_FORMAT_H264, G_FORMAT_NV12, G_MT_FRAME_SIZE, G_MT_DEFAULT_STRIDE, G_MT_MIN_DISPLAY_APERTURE, G_LOW_LATENCY, G_MT_INTERLACE_MODE, G_MT_YUV_MATRIX
+from mfdecode.decode.mf_h264 import G_MT_NOMINAL_RANGE, G_MT_FRAME_RATE, G_SCRATCH, G_COUNT, mf_guid_table, MF_PUSH_OK, MF_PUSH_NOT_ACCEPTING, MF_PULL_NEED_INPUT
+from mfdecode.decode.mf_h264 import MF_PULL_FRAME, MF_MATRIX_UNKNOWN, MF_MATRIX_BT709, MF_MATRIX_BT601, MF_RANGE_UNKNOWN, MF_RANGE_FULL, MF_RANGE_LIMITED, MfFrame
+from mfdecode.decode.mf_h264 import mf_frame_store, MfDecoder, mf_runtime_start, mf_runtime_stop, mf_h264_open_into, mf_h264_open

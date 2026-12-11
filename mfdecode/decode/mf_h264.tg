@@ -1,0 +1,677 @@
+# tigr-mfdecode / mf_h264.tg
+#
+# H.264 decoding on Windows through the operating system's decoder: the Media
+# Foundation H.264 decoder transform (CLSID_CMSH264DecoderMFT), driven over
+# COM with raw vtable calls. Synchronous, one thread, output NV12 in system
+# memory.
+#
+#   dec = mf_h264_open(width_hint, height_hint, True)    # hints may be 0
+#   if not dec.ok: print(dec.err)
+#   st = dec.push(au, pts)            # MF_PUSH_OK / MF_PUSH_NOT_ACCEPTING / < 0
+#   st = dec.pull(frame)              # MF_PULL_FRAME / MF_PULL_NEED_INPUT / < 0
+#   dec.drain()                       # end of stream: then pull until NEED_INPUT
+#   dec.flush()                       # drop everything queued (seek / resync)
+#   dec.close()                       # releases every COM object once
+#
+# A negative status is the failing HRESULT; dec.err says which call failed.
+#
+# Vtable slot tables (Windows SDK headers, declaration order, bases first).
+#
+# IMFTransform (mftransform.h), IUnknown 0-2, then
+#    3 GetStreamLimits        4 GetStreamCount         5 GetStreamIDs
+#    6 GetInputStreamInfo     7 GetOutputStreamInfo(DWORD id, MFT_OUTPUT_STREAM_INFO*)
+#    8 GetAttributes(IMFAttributes**)                  9 GetInputStreamAttributes
+#   10 GetOutputStreamAttributes                      11 DeleteInputStream
+#   12 AddInputStreams
+#   13 GetInputAvailableType  14 GetOutputAvailableType(DWORD id, DWORD index, IMFMediaType**)
+#   15 SetInputType(DWORD id, IMFMediaType*, DWORD flags)
+#   16 SetOutputType(DWORD id, IMFMediaType*, DWORD flags)
+#   17 GetInputCurrentType   18 GetOutputCurrentType(DWORD id, IMFMediaType**)
+#   19 GetInputStatus        20 GetOutputStatus       21 SetOutputBounds
+#   22 ProcessEvent          23 ProcessMessage(MFT_MESSAGE_TYPE, ULONG_PTR)
+#   24 ProcessInput(DWORD id, IMFSample*, DWORD flags)
+#   25 ProcessOutput(DWORD flags, DWORD count, MFT_OUTPUT_DATA_BUFFER*, DWORD* status)
+#
+# IMFAttributes (mfobjects.h), IUnknown 0-2, then
+#    3 GetItem   4 GetItemType   5 CompareItem   6 Compare
+#    7 GetUINT32(REFGUID, UINT32*)     8 GetUINT64(REFGUID, UINT64*)    9 GetDouble
+#   10 GetGUID(REFGUID, GUID*)        11 GetStringLength  12 GetString  13 GetAllocatedString
+#   14 GetBlobSize                    15 GetBlob(REFGUID, UINT8*, UINT32, UINT32*)
+#   16 GetAllocatedBlob  17 GetUnknown  18 SetItem  19 DeleteItem  20 DeleteAllItems
+#   21 SetUINT32(REFGUID, UINT32)     22 SetUINT64(REFGUID, UINT64)    23 SetDouble
+#   24 SetGUID(REFGUID, REFGUID)      25 SetString  26 SetBlob  27 SetUnknown
+#   28 LockStore  29 UnlockStore  30 GetCount  31 GetItemByIndex  32 CopyAllItems
+#
+# IMFMediaType : IMFAttributes (0-32), then
+#   33 GetMajorType  34 IsCompressedFormat  35 IsEqual  36 GetRepresentation
+#   37 FreeRepresentation
+#
+# IMFSample : IMFAttributes (0-32), then
+#   33 GetSampleFlags  34 SetSampleFlags
+#   35 GetSampleTime(LONGLONG*)        36 SetSampleTime(LONGLONG)
+#   37 GetSampleDuration               38 SetSampleDuration(LONGLONG)
+#   39 GetBufferCount  40 GetBufferByIndex
+#   41 ConvertToContiguousBuffer(IMFMediaBuffer**)    42 AddBuffer(IMFMediaBuffer*)
+#   43 RemoveBufferByIndex  44 RemoveAllBuffers  45 GetTotalLength  46 CopyToBuffer
+#
+# IMFMediaBuffer, IUnknown 0-2, then
+#    3 Lock(BYTE**, DWORD* max, DWORD* current)    4 Unlock()
+#    5 GetCurrentLength(DWORD*)   6 SetCurrentLength(DWORD)   7 GetMaxLength(DWORD*)
+#
+# Structures (x64):
+#   MFT_OUTPUT_STREAM_INFO   DWORD dwFlags @0, DWORD cbSize @4, DWORD cbAlignment @8  (12)
+#   MFT_OUTPUT_DATA_BUFFER   DWORD dwStreamID @0, IMFSample* pSample @8,
+#                            DWORD dwStatus @16, IMFCollection* pEvents @24            (32)
+#   MFVideoArea              MFOffset OffsetX {WORD fract @0, short value @2},
+#                            MFOffset OffsetY {@4, value @6}, SIZE {LONG cx @8, cy @12} (16)
+
+import mem
+from mf_com import com_method, com_release, com_qi, com_call_x, com_call_p, com_call_pp, com_call_ppp, com_call_u, com_call_up, com_call_uup, com_call_upu, com_call_pu, com_call_pq, com_call_q, com_call_uupp, com_call_ppup, com_init, com_uninit, com_create, mf_startup, mf_shutdown, guid_write, guid_equal, hr_name, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_E_NOTACCEPTING, MF_E_NO_MORE_TYPES, MF_E_ATTRIBUTENOTFOUND, REGDB_E_CLASSNOTREG
+
+# --- flat Media Foundation exports ---------------------------------------------------
+
+@extern("C", dll="mfplat.dll")
+def MFCreateMediaType(out: int) -> i32:
+    pass
+
+@extern("C", dll="mfplat.dll")
+def MFCreateSample(out: int) -> i32:
+    pass
+
+@extern("C", dll="mfplat.dll")
+def MFCreateMemoryBuffer(max_length: u32, out: int) -> i32:
+    pass
+
+# --- slots -----------------------------------------------------------------------------
+
+T_GET_OUTPUT_STREAM_INFO: int = 7
+T_GET_ATTRIBUTES: int = 8
+T_GET_OUTPUT_AVAILABLE_TYPE: int = 14
+T_SET_INPUT_TYPE: int = 15
+T_SET_OUTPUT_TYPE: int = 16
+T_GET_OUTPUT_CURRENT_TYPE: int = 18
+T_PROCESS_MESSAGE: int = 23
+T_PROCESS_INPUT: int = 24
+T_PROCESS_OUTPUT: int = 25
+
+A_GET_UINT32: int = 7
+A_GET_UINT64: int = 8
+A_GET_GUID: int = 10
+A_GET_BLOB: int = 15
+A_SET_UINT32: int = 21
+A_SET_UINT64: int = 22
+A_SET_GUID: int = 24
+
+S_GET_SAMPLE_TIME: int = 35
+S_SET_SAMPLE_TIME: int = 36
+S_SET_SAMPLE_DURATION: int = 38
+S_CONVERT_TO_CONTIGUOUS: int = 41
+S_ADD_BUFFER: int = 42
+
+B_LOCK: int = 3
+B_UNLOCK: int = 4
+B_SET_CURRENT_LENGTH: int = 6
+
+# MFT_MESSAGE_TYPE
+MFT_MESSAGE_COMMAND_FLUSH: int = 0
+MFT_MESSAGE_COMMAND_DRAIN: int = 1
+MFT_MESSAGE_NOTIFY_BEGIN_STREAMING: int = 0x10000000
+MFT_MESSAGE_NOTIFY_END_STREAMING: int = 0x10000001
+MFT_MESSAGE_NOTIFY_END_OF_STREAM: int = 0x10000002
+MFT_MESSAGE_NOTIFY_START_OF_STREAM: int = 0x10000003
+
+# _MFT_OUTPUT_STREAM_INFO_FLAGS
+MFT_OUTPUT_STREAM_PROVIDES_SAMPLES: int = 0x100
+MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES: int = 0x200
+
+# --- GUID table (16 bytes per entry, in one mem.alloc block) -------------------------
+
+G_CLSID_H264_DECODER: int = 0     # {62CE7E72-4C71-4D20-B15D-452831A87D9D}
+G_IID_IMFTRANSFORM: int = 1       # {BF94C121-5B05-4E6F-8000-BA598961414D}
+G_MT_MAJOR_TYPE: int = 2          # {48EBA18E-F8C9-4687-BF11-0A74C9F96A8F}
+G_MT_SUBTYPE: int = 3             # {F7E34C9A-42E8-4714-B74B-CB29D72C35E5}
+G_MEDIATYPE_VIDEO: int = 4        # {73646976-0000-0010-8000-00AA00389B71} 'vids'
+G_FORMAT_H264: int = 5            # {34363248-0000-0010-8000-00AA00389B71} 'H264'
+G_FORMAT_NV12: int = 6            # {3231564E-0000-0010-8000-00AA00389B71} 'NV12'
+G_MT_FRAME_SIZE: int = 7          # {1652C33D-D6B2-4012-B834-72030849A37D}
+G_MT_DEFAULT_STRIDE: int = 8      # {644B4E48-1E02-4516-B0EB-C01CA9D49AC6}
+G_MT_MIN_DISPLAY_APERTURE: int = 9   # {D7388766-18FE-48C6-A177-EE894867C8C4}
+G_LOW_LATENCY: int = 10           # {9C27891A-ED7A-40E1-88E8-B22727A024EE} MF_LOW_LATENCY = CODECAPI_AVLowLatencyMode
+G_MT_INTERLACE_MODE: int = 11     # {E2724BB8-E676-4806-B4B2-A8D6EFB44CCD}
+G_MT_YUV_MATRIX: int = 12         # {3E23D450-2C75-4D25-A00E-B91670D12327}
+G_MT_NOMINAL_RANGE: int = 13      # {C21B8EE5-B956-4071-8DAF-325EDF5CAB11}
+G_MT_FRAME_RATE: int = 14         # {C459A2E8-3D2C-4E44-B132-FEE5156C7BB0}
+G_SCRATCH: int = 15               # GetGUID result
+G_COUNT: int = 16
+
+def mf_guid_table() -> int:
+    g = mem.alloc(16 * G_COUNT)
+    guid_write(g + 16 * G_CLSID_H264_DECODER, 0x62CE7E72, 0x4C71, 0x4D20, 0xB15D4528, 0x31A87D9D)
+    guid_write(g + 16 * G_IID_IMFTRANSFORM, 0xBF94C121, 0x5B05, 0x4E6F, 0x8000BA59, 0x8961414D)
+    guid_write(g + 16 * G_MT_MAJOR_TYPE, 0x48EBA18E, 0xF8C9, 0x4687, 0xBF110A74, 0xC9F96A8F)
+    guid_write(g + 16 * G_MT_SUBTYPE, 0xF7E34C9A, 0x42E8, 0x4714, 0xB74BCB29, 0xD72C35E5)
+    guid_write(g + 16 * G_MEDIATYPE_VIDEO, 0x73646976, 0x0000, 0x0010, 0x800000AA, 0x00389B71)
+    guid_write(g + 16 * G_FORMAT_H264, 0x34363248, 0x0000, 0x0010, 0x800000AA, 0x00389B71)
+    guid_write(g + 16 * G_FORMAT_NV12, 0x3231564E, 0x0000, 0x0010, 0x800000AA, 0x00389B71)
+    guid_write(g + 16 * G_MT_FRAME_SIZE, 0x1652C33D, 0xD6B2, 0x4012, 0xB8347203, 0x0849A37D)
+    guid_write(g + 16 * G_MT_DEFAULT_STRIDE, 0x644B4E48, 0x1E02, 0x4516, 0xB0EBC01C, 0xA9D49AC6)
+    guid_write(g + 16 * G_MT_MIN_DISPLAY_APERTURE, 0xD7388766, 0x18FE, 0x48C6, 0xA177EE89, 0x4867C8C4)
+    guid_write(g + 16 * G_LOW_LATENCY, 0x9C27891A, 0xED7A, 0x40E1, 0x88E8B227, 0x27A024EE)
+    guid_write(g + 16 * G_MT_INTERLACE_MODE, 0xE2724BB8, 0xE676, 0x4806, 0xB4B2A8D6, 0xEFB44CCD)
+    guid_write(g + 16 * G_MT_YUV_MATRIX, 0x3E23D450, 0x2C75, 0x4D25, 0xA00EB916, 0x70D12327)
+    guid_write(g + 16 * G_MT_NOMINAL_RANGE, 0xC21B8EE5, 0xB956, 0x4071, 0x8DAF325E, 0xDF5CAB11)
+    guid_write(g + 16 * G_MT_FRAME_RATE, 0xC459A2E8, 0x3D2C, 0x4E44, 0xB132FEE5, 0x156C7BB0)
+    return g
+
+# --- statuses ---------------------------------------------------------------------------
+
+MF_PUSH_OK: int = 0
+MF_PUSH_NOT_ACCEPTING: int = 1     # pull until MF_PULL_NEED_INPUT, then push again
+MF_PULL_NEED_INPUT: int = 0        # nothing more until the next push (or: drain finished)
+MF_PULL_FRAME: int = 1             # `frame` was filled
+
+# MFVideoTransferMatrix / MFNominalRange values reported in the frame.
+MF_MATRIX_UNKNOWN: int = 0
+MF_MATRIX_BT709: int = 1
+MF_MATRIX_BT601: int = 2
+MF_RANGE_UNKNOWN: int = 0
+MF_RANGE_FULL: int = 1             # MFNominalRange_0_255
+MF_RANGE_LIMITED: int = 2          # MFNominalRange_16_235
+
+class MfFrame:
+    """One decoded picture, NV12 in `data`.
+
+    `data` holds the whole coded picture: `coded_height` rows of `stride`
+    luma bytes, then `coded_height / 2` rows of `stride` bytes of
+    interleaved U,V. The visible picture is the rectangle
+    (crop_x, crop_y, width, height) inside it. `pts` is in 100 ns units, as
+    passed to push. `matrix` / `nominal_range` are what the decoder's output
+    type declares (MF_MATRIX_* / MF_RANGE_*; 0 = not declared)."""
+    width: int
+    height: int
+    coded_width: int
+    coded_height: int
+    stride: int
+    crop_x: int
+    crop_y: int
+    pts: int
+    matrix: int
+    nominal_range: int
+    data: bytearray
+
+    def __init__(self) -> None:
+        self.width = 0
+        self.height = 0
+        self.coded_width = 0
+        self.coded_height = 0
+        self.stride = 0
+        self.crop_x = 0
+        self.crop_y = 0
+        self.pts = 0
+        self.matrix = 0
+        self.nominal_range = 0
+        self.data = []
+
+    def store(self, ptr: int, n: int) -> None:
+        """Copy `n` bytes from a readable native range into an owned frame."""
+        buf = bytearray(n)
+        for i in range(n):
+            buf[i] = u8(mem.read_u8(ptr + i))
+        self.data = buf
+
+def mf_frame_store(f: MfFrame, ptr: int, n: int) -> None:
+    f.store(ptr, n)
+
+class MfDecoder:
+    """The decoder transform and what it negotiated. Build with mf_h264_open."""
+    ok: bool
+    err: str
+    hr: int
+    mft: int
+    guids: int
+    scratch: int
+    odb: int
+    com_ok: bool
+    mf_ok: bool
+    low_latency: bool
+    provides_samples: bool
+    out_flags: int
+    out_size: int
+    out_sample: int
+    out_buffer: int
+    width: int
+    height: int
+    stride: int
+    crop_x: int
+    crop_y: int
+    crop_w: int
+    crop_h: int
+    matrix: int
+    nominal_range: int
+    stream_changes: int
+    frames_out: int
+    inputs: int
+    last_release: int
+    closed: bool
+
+    def __init__(self) -> None:
+        self.ok = False
+        self.err = ""
+        self.hr = 0
+        self.mft = 0
+        self.guids = 0
+        self.scratch = 0
+        self.odb = 0
+        self.com_ok = False
+        self.mf_ok = False
+        self.low_latency = False
+        self.provides_samples = False
+        self.out_flags = 0
+        self.out_size = 0
+        self.out_sample = 0
+        self.out_buffer = 0
+        self.width = 0
+        self.height = 0
+        self.stride = 0
+        self.crop_x = 0
+        self.crop_y = 0
+        self.crop_w = 0
+        self.crop_h = 0
+        self.matrix = 0
+        self.nominal_range = 0
+        self.stream_changes = 0
+        self.frames_out = 0
+        self.inputs = 0
+        self.last_release = -1
+        self.closed = False
+
+    def g(self, index: int) -> int:
+        """Address of GUID table entry `index`."""
+        return self.guids + 16 * index
+
+    def fail(self, what: str, hr: int) -> int:
+        """Record a failure; returns `hr` so callers can `return self.fail(..)`."""
+        self.hr = hr
+        self.err = what + " failed: " + hr_name(hr)
+        return hr
+
+    # --- media types ---------------------------------------------------------------
+
+    def set_input_type(self, w: int, h: int) -> int:
+        out = self.scratch
+        hr = int(MFCreateMediaType(out))
+        if hr < 0:
+            return self.fail("MFCreateMediaType", hr)
+        mt = mem.read_u64(out)
+        hr = com_call_pp(mt, A_SET_GUID, self.g(G_MT_MAJOR_TYPE), self.g(G_MEDIATYPE_VIDEO))
+        if hr >= 0:
+            hr = com_call_pp(mt, A_SET_GUID, self.g(G_MT_SUBTYPE), self.g(G_FORMAT_H264))
+        if hr >= 0 and w > 0 and h > 0:
+            hr = com_call_pq(mt, A_SET_UINT64, self.g(G_MT_FRAME_SIZE), (w << 32) | h)
+        if hr >= 0:
+            hr = com_call_pu(mt, A_SET_UINT32, self.g(G_MT_INTERLACE_MODE), 2)   # MFVideoInterlace_Progressive
+        if hr < 0:
+            com_release(mt)
+            return self.fail("input media type attributes", hr)
+        hr = com_call_upu(self.mft, T_SET_INPUT_TYPE, 0, mt, 0)
+        com_release(mt)
+        if hr < 0:
+            return self.fail("IMFTransform::SetInputType(H264)", hr)
+        return 0
+
+    def set_output_nv12(self) -> int:
+        """Pick NV12 among the output types the decoder offers now."""
+        out = self.scratch
+        idx = 0
+        while True:
+            hr = com_call_uup(self.mft, T_GET_OUTPUT_AVAILABLE_TYPE, 0, idx, out)
+            if hr == MF_E_NO_MORE_TYPES:
+                return self.fail("no NV12 output type offered; IMFTransform::GetOutputAvailableType", hr)
+            if hr < 0:
+                return self.fail("IMFTransform::GetOutputAvailableType", hr)
+            mt = mem.read_u64(out)
+            hr = com_call_pp(mt, A_GET_GUID, self.g(G_MT_SUBTYPE), self.g(G_SCRATCH))
+            if hr >= 0 and guid_equal(self.g(G_SCRATCH), self.g(G_FORMAT_NV12)):
+                hr = com_call_upu(self.mft, T_SET_OUTPUT_TYPE, 0, mt, 0)
+                com_release(mt)
+                if hr < 0:
+                    return self.fail("IMFTransform::SetOutputType(NV12)", hr)
+                return self.read_output_format()
+            com_release(mt)
+            idx = idx + 1
+
+    def read_u32_attr(self, obj: int, gi: int, dflt: int) -> int:
+        hr = com_call_pp(obj, A_GET_UINT32, self.g(gi), self.scratch + 8)
+        if hr < 0:
+            return dflt
+        return mem.read_u32(self.scratch + 8)
+
+    def read_output_format(self) -> int:
+        """Frame size, stride, visible area and buffer size of the current
+        output type; (re)creates the caller-allocated output sample."""
+        out = self.scratch
+        hr = com_call_up(self.mft, T_GET_OUTPUT_CURRENT_TYPE, 0, out)
+        if hr < 0:
+            return self.fail("IMFTransform::GetOutputCurrentType", hr)
+        mt = mem.read_u64(out)
+        hr = com_call_pp(mt, A_GET_UINT64, self.g(G_MT_FRAME_SIZE), self.scratch + 8)
+        if hr < 0:
+            com_release(mt)
+            return self.fail("MF_MT_FRAME_SIZE of the output type", hr)
+        fsz = mem.read_u64(self.scratch + 8)
+        self.width = (fsz >> 32) & 0xFFFFFFFF
+        self.height = fsz & 0xFFFFFFFF
+        st = self.read_u32_attr(mt, G_MT_DEFAULT_STRIDE, self.width)
+        if st >= 0x80000000:
+            st = st - 0x100000000      # a negative (bottom-up) stride; NV12 is top-down
+        if st < 0:
+            st = 0 - st
+        self.stride = st
+        self.matrix = self.read_u32_attr(mt, G_MT_YUV_MATRIX, 0)
+        self.nominal_range = self.read_u32_attr(mt, G_MT_NOMINAL_RANGE, 0)
+        self.crop_x = 0
+        self.crop_y = 0
+        self.crop_w = self.width
+        self.crop_h = self.height
+        area = self.scratch + 16
+        hr = com_call_ppup(mt, A_GET_BLOB, self.g(G_MT_MIN_DISPLAY_APERTURE), area, 16, self.scratch + 8)
+        if hr >= 0:
+            self.crop_x = mem.read_i16(area + 2)
+            self.crop_y = mem.read_i16(area + 6)
+            self.crop_w = mem.read_i32(area + 8)
+            self.crop_h = mem.read_i32(area + 12)
+        com_release(mt)
+        # Output stream info decides who allocates the output sample.
+        info = self.scratch + 32
+        hr = com_call_up(self.mft, T_GET_OUTPUT_STREAM_INFO, 0, info)
+        if hr < 0:
+            return self.fail("IMFTransform::GetOutputStreamInfo", hr)
+        self.out_flags = mem.read_u32(info)
+        self.out_size = mem.read_u32(info + 4)
+        self.provides_samples = (self.out_flags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0
+        # The caller-allocated sample is (re)made by the next pull, so the
+        # default 1920x1080 type offered before the first stream change
+        # costs no 4 MB buffer.
+        self.release_out_sample()
+        return 0
+
+    def make_out_sample(self) -> int:
+        out = self.scratch
+        if not self.provides_samples:
+            size = self.out_size
+            need = self.stride * self.height * 3 // 2
+            if size < need:
+                size = need
+            hr = int(MFCreateMemoryBuffer(u32(size), out))
+            if hr < 0:
+                return self.fail("MFCreateMemoryBuffer(output)", hr)
+            self.out_buffer = mem.read_u64(out)
+            hr = int(MFCreateSample(out))
+            if hr < 0:
+                return self.fail("MFCreateSample(output)", hr)
+            self.out_sample = mem.read_u64(out)
+            hr = com_call_p(self.out_sample, S_ADD_BUFFER, self.out_buffer)
+            if hr < 0:
+                return self.fail("IMFSample::AddBuffer(output)", hr)
+        return 0
+
+    def release_out_sample(self) -> None:
+        if self.out_sample != 0:
+            com_release(self.out_sample)
+            self.out_sample = 0
+        if self.out_buffer != 0:
+            com_release(self.out_buffer)
+            self.out_buffer = 0
+
+    # --- streaming ------------------------------------------------------------------
+
+    def message(self, msg: int, param: int) -> int:
+        return com_call_up(self.mft, T_PROCESS_MESSAGE, msg, param)
+
+    def push_range(self, d: list[int], start: int, end: int, pts: int) -> int:
+        """Queue the access unit d[start..end) (Annex-B, with start codes),
+        presentation time `pts` in 100 ns units."""
+        if not self.ok:
+            return -1
+        n = end - start
+        out = self.scratch
+        hr = int(MFCreateMemoryBuffer(u32(n), out))
+        if hr < 0:
+            return self.fail("MFCreateMemoryBuffer(input)", hr)
+        buf = mem.read_u64(out)
+        hr = com_call_ppp(buf, B_LOCK, out, 0, 0)
+        if hr < 0:
+            com_release(buf)
+            return self.fail("IMFMediaBuffer::Lock(input)", hr)
+        p = mem.read_u64(out)
+        i = 0
+        while i < n:
+            mem.write_u8(p + i, d[start + i])
+            i = i + 1
+        com_call_x(buf, B_UNLOCK)
+        hr = com_call_u(buf, B_SET_CURRENT_LENGTH, n)
+        if hr < 0:
+            com_release(buf)
+            return self.fail("IMFMediaBuffer::SetCurrentLength", hr)
+        hr = int(MFCreateSample(out))
+        if hr < 0:
+            com_release(buf)
+            return self.fail("MFCreateSample(input)", hr)
+        smp = mem.read_u64(out)
+        hr = com_call_p(smp, S_ADD_BUFFER, buf)
+        if hr >= 0:
+            hr = com_call_q(smp, S_SET_SAMPLE_TIME, pts)
+        if hr < 0:
+            com_release(smp)
+            com_release(buf)
+            return self.fail("input sample set-up", hr)
+        hr = com_call_upu(self.mft, T_PROCESS_INPUT, 0, smp, 0)
+        com_release(smp)
+        com_release(buf)
+        if hr == MF_E_NOTACCEPTING:
+            return MF_PUSH_NOT_ACCEPTING
+        if hr < 0:
+            return self.fail("IMFTransform::ProcessInput", hr)
+        self.inputs = self.inputs + 1
+        return MF_PUSH_OK
+
+    def push(self, au: list[int], pts: int) -> int:
+        """push_range over the whole list."""
+        return self.push_range(au, 0, len(au), pts)
+
+    def pull(self, f: MfFrame) -> int:
+        """Fetch one decoded picture into `f`. A format change is handled
+        here (the output type is negotiated again and the new size read)."""
+        if not self.ok:
+            return -1
+        while True:
+            odb = self.odb
+            mem.fill(odb, 0, 32)
+            if not self.provides_samples:
+                if self.out_sample == 0:
+                    r0 = self.make_out_sample()
+                    if r0 < 0:
+                        return r0
+                # A reused buffer must be empty again: the decoder fails
+                # ProcessOutput with E_FAIL when the length of the last
+                # picture is still set.
+                com_call_u(self.out_buffer, B_SET_CURRENT_LENGTH, 0)
+                mem.write_u64(odb + 8, self.out_sample)
+            status = self.scratch + 48
+            mem.write_u32(status, 0)
+            hr = com_call_uupp(self.mft, T_PROCESS_OUTPUT, 0, 1, odb, status)
+            events = mem.read_u64(odb + 24)
+            if events != 0:
+                com_release(events)
+            if hr == MF_E_TRANSFORM_NEED_MORE_INPUT:
+                return MF_PULL_NEED_INPUT
+            if hr == MF_E_TRANSFORM_STREAM_CHANGE:
+                self.stream_changes = self.stream_changes + 1
+                r = self.set_output_nv12()
+                if r < 0:
+                    return r
+                continue
+            if hr < 0:
+                return self.fail("IMFTransform::ProcessOutput", hr)
+            smp = mem.read_u64(odb + 8)
+            r2 = self.read_sample(smp, f)
+            if self.provides_samples and smp != 0:
+                com_release(smp)
+            if r2 < 0:
+                return r2
+            self.frames_out = self.frames_out + 1
+            return MF_PULL_FRAME
+
+    def read_sample(self, smp: int, f: MfFrame) -> int:
+        if smp == 0:
+            return self.fail("ProcessOutput returned no sample", -2147467261)
+        out = self.scratch
+        tm = self.scratch + 56
+        mem.write_u64(tm, 0)
+        com_call_p(smp, S_GET_SAMPLE_TIME, tm)
+        hr = com_call_p(smp, S_CONVERT_TO_CONTIGUOUS, out)
+        if hr < 0:
+            return self.fail("IMFSample::ConvertToContiguousBuffer", hr)
+        buf = mem.read_u64(out)
+        cur = self.scratch + 40
+        hr = com_call_ppp(buf, B_LOCK, out, 0, cur)
+        if hr < 0:
+            com_release(buf)
+            return self.fail("IMFMediaBuffer::Lock(output)", hr)
+        p = mem.read_u64(out)
+        n = mem.read_u32(cur)
+        need = self.stride * self.height * 3 // 2
+        if n > need:
+            n = need
+        mf_frame_store(f, p, n)
+        com_call_x(buf, B_UNLOCK)
+        com_release(buf)
+        f.width = self.crop_w
+        f.height = self.crop_h
+        f.coded_width = self.width
+        f.coded_height = self.height
+        f.stride = self.stride
+        f.crop_x = self.crop_x
+        f.crop_y = self.crop_y
+        f.pts = mem.read_i64(tm)
+        f.matrix = self.matrix
+        f.nominal_range = self.nominal_range
+        if n < need:
+            return self.fail("output buffer shorter than stride*height*3/2", -2147467259)
+        return 0
+
+    def drain(self) -> int:
+        """End of stream: the decoder releases every picture it still holds;
+        pull until MF_PULL_NEED_INPUT."""
+        if not self.ok:
+            return -1
+        self.message(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)
+        hr = self.message(MFT_MESSAGE_COMMAND_DRAIN, 0)
+        if hr < 0:
+            return self.fail("ProcessMessage(COMMAND_DRAIN)", hr)
+        return 0
+
+    def flush(self) -> int:
+        """Drop all queued input and output (decode restarts at a keyframe)."""
+        if not self.ok:
+            return -1
+        hr = self.message(MFT_MESSAGE_COMMAND_FLUSH, 0)
+        if hr < 0:
+            return self.fail("ProcessMessage(COMMAND_FLUSH)", hr)
+        return 0
+
+    def close(self) -> None:
+        """Release everything open() acquired, exactly once."""
+        if self.closed:
+            return
+        self.closed = True
+        self.release_out_sample()
+        if self.mft != 0:
+            if self.ok:
+                self.message(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)
+            self.last_release = com_release(self.mft)
+            self.mft = 0
+        self.ok = False
+        if self.guids != 0:
+            mem.free(self.guids)
+            self.guids = 0
+        if self.scratch != 0:
+            mem.free(self.scratch)
+            self.scratch = 0
+        if self.odb != 0:
+            mem.free(self.odb)
+            self.odb = 0
+        if self.mf_ok:
+            mf_shutdown()
+            self.mf_ok = False
+        if self.com_ok:
+            com_uninit()
+            self.com_ok = False
+
+def mf_runtime_start() -> int:
+    """CoInitializeEx + MFStartup for the whole process. Optional but
+    recommended: open()/close() also start and stop both (reference counted
+    by the OS), and when nothing else holds them each close() tears COM and
+    Media Foundation down completely, which on Windows 10 19045 costs about
+    39 KB of private memory per cycle inside the OS (measured with a bare
+    CoCreateInstance/Release loop, smoke_leak.tg). Returns the first failing
+    HRESULT or 0; pair a success with mf_runtime_stop."""
+    hr = com_init()
+    if hr < 0:
+        return hr
+    hr = mf_startup()
+    if hr < 0:
+        com_uninit()
+        return hr
+    return 0
+
+def mf_runtime_stop() -> None:
+    mf_shutdown()
+    com_uninit()
+
+def mf_h264_open_into(dec: MfDecoder, w: int, h: int, low_latency: bool) -> None:
+    dec.guids = mf_guid_table()
+    dec.scratch = mem.alloc(128)
+    dec.odb = mem.alloc(32)
+    hr = com_init()
+    if hr < 0:
+        dec.fail("CoInitializeEx", hr)
+        return
+    dec.com_ok = True
+    hr = mf_startup()
+    if hr < 0:
+        dec.fail("MFStartup", hr)
+        return
+    dec.mf_ok = True
+    hr = com_create(dec.g(G_CLSID_H264_DECODER), dec.g(G_IID_IMFTRANSFORM), dec.scratch)
+    if hr < 0:
+        if hr == REGDB_E_CLASSNOTREG:
+            dec.fail("CoCreateInstance(CLSID_CMSH264DecoderMFT): H.264 decoder not installed (N/KN edition without the Media Feature Pack?)", hr)
+        else:
+            dec.fail("CoCreateInstance(CLSID_CMSH264DecoderMFT)", hr)
+        return
+    dec.mft = mem.read_u64(dec.scratch)
+    if low_latency:
+        hr = com_call_p(dec.mft, T_GET_ATTRIBUTES, dec.scratch)
+        if hr >= 0:
+            attrs = mem.read_u64(dec.scratch)
+            if attrs != 0:
+                hr = com_call_pu(attrs, A_SET_UINT32, dec.g(G_LOW_LATENCY), 1)
+                dec.low_latency = hr >= 0
+                com_release(attrs)
+    if dec.set_input_type(w, h) < 0:
+        return
+    if dec.set_output_nv12() < 0:
+        return
+    dec.message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+    dec.message(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+    dec.ok = True
+
+def mf_h264_open(w: int, h: int, low_latency: bool) -> MfDecoder:
+    """Create and configure the decoder. `w`/`h` are the picture size from the
+    SPS when known (0 = let the decoder find it; a stream change follows).
+    On failure the result has ok False and `err`/`hr` set, and close() is
+    still safe (and needed) to release what was acquired."""
+    dec = MfDecoder()
+    mf_h264_open_into(dec, w, h, low_latency)
+    return dec

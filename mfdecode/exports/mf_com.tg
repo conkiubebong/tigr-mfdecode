@@ -1,0 +1,10 @@
+# Compatibility entry for mf_com.
+from mfdecode.interop.mf_com import S_OK, S_FALSE, E_NOINTERFACE, E_POINTER, E_FAIL, REGDB_E_CLASSNOTREG, RPC_E_CHANGED_MODE, MF_E_TRANSFORM_NEED_MORE_INPUT
+from mfdecode.interop.mf_com import MF_E_TRANSFORM_STREAM_CHANGE, MF_E_TRANSFORM_TYPE_NOT_SET, MF_E_NOTACCEPTING, MF_E_NO_MORE_TYPES, MF_E_ATTRIBUTENOTFOUND, MF_E_INVALIDMEDIATYPE, CoInitializeEx, CoUninitialize
+from mfdecode.interop.mf_com import CoCreateInstance, MFStartup, MFShutdown, com_x_ul, com_x_hr, com_p_hr, com_pp_hr, com_ppp_hr
+from mfdecode.interop.mf_com import com_u_hr, com_up_hr, com_uup_hr, com_upu_hr, com_pu_hr, com_pq_hr, com_q_hr, com_uupp_hr
+from mfdecode.interop.mf_com import com_ppup_hr, com_method, com_addref, com_release, com_qi, com_call_x, com_call_p, com_call_pp
+from mfdecode.interop.mf_com import com_call_ppp, com_call_u, com_call_up, com_call_uup, com_call_upu, com_call_pu, com_call_pq, com_call_q
+from mfdecode.interop.mf_com import com_call_uupp, com_call_ppup, hr_failed, hr_hex, hr_name, ComResult, guid_write, guid_pack
+from mfdecode.interop.mf_com import guid_equal, guid_text, COINIT_MULTITHREADED, CLSCTX_INPROC_SERVER, MF_VERSION, MFSTARTUP_FULL, MFSTARTUP_LITE, com_init
+from mfdecode.interop.mf_com import com_uninit, com_create, mf_startup, mf_shutdown
